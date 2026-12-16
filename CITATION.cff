@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it and the associated paper."
+title: "hailid: leakage-safe pipeline for the satellite-based identification of hail-producing storms over Brazil"
+version: 1.0.0
+date-released: 2026-12-16
+license: MIT
+authors:
+  - family-names: Sena
+    given-names: Caio Átila Pereira
+    orcid: "https://orcid.org/0000-0002-9725-364X"
+    affiliation: National Institute for Space Research (INPE)
+  - family-names: Negri
+    given-names: Renato Galante
+    orcid: "https://orcid.org/0000-0002-4808-2362"
+    affiliation: National Institute for Space Research (INPE)
+  - family-names: Gava
+    given-names: Maria Lívia L. M.
+    orcid: "https://orcid.org/0000-0002-6806-6167"
+    affiliation: National Institute for Space Research (INPE)
+keywords:
+  - hail
+  - GOES-16
+  - GLM
+  - XGBoost
+  - SHAP
+  - Brazil

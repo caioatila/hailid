@@ -1,0 +1,11 @@
+name: hailid
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - numpy
+  - pandas>=2.1
+  - scikit-learn>=1.4
+  - xgboost>=2.0
+  - pyyaml
+  - pytest
+  - pip

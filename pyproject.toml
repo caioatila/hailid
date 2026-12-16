@@ -1,0 +1,26 @@
+[project]
+name = "hailid"
+version = "1.0.0"
+description = "Leakage-safe pipeline for the satellite-based identification of hail-producing storms over Brazil (GOES-16 ABI/GLM, XGBoost)"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Caio Átila Pereira Sena"}]
+requires-python = ">=3.11"
+dependencies = ["numpy", "pandas>=2.1", "scikit-learn>=1.4", "xgboost>=2.0", "pyyaml"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+hailid = "hailid.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
