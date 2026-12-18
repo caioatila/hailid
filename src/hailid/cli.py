@@ -31,6 +31,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--config", required=True)
     ap.add_argument("--only", default=None, help="comma-separated run ids")
     ap.add_argument("--seeds", default=None, help="comma-separated seeds (default: all in config)")
+    ap.add_argument("--hide-test", action="store_true", help="run: print validation (2023) CSI instead of test scores")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     out = Path(cfg["output_dir"])
@@ -41,7 +42,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.command in ("describe", "all"):
         describe(cfg)
     if a.command in ("run", "all"):
-        table = run_grid(cfg, only, seeds)
+        table = run_grid(cfg, only, seeds, hide_test=a.hide_test)
         if not (only or seeds) and not table.empty:
             summarise_seeds(table).to_csv(out / "grid_summary_across_seeds.csv", index=False)
     baseline_ids: list[str] = []

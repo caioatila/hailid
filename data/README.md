@@ -1,6 +1,6 @@
 # Input data (not distributed)
 
-Place the input files here, or edit the paths in `configs/revision.yaml`. Nothing in this folder except this file is tracked by git.
+Place the input files here, or edit the paths in `configs/revision.yaml` and `configs/report_timing.yaml`. Nothing in this folder except this file is tracked by git.
 
 | File | Content |
 |---|---|
@@ -27,8 +27,9 @@ The two dataset versions must contain the same rows; `hailid run` checks this be
 | `glm_sum` | total GLM flashes in the polygon over the same 10 min | flashes (10 min)⁻¹ |
 | `lat_ct` | latitude of the polygon centroid | degrees |
 | `id_relato` | optional: identifier of the matched report; needed only for the report-level detection rate | — |
+| `horario_relato` | optional: time of the matched report (ISO 8601, UTC); needed only for the report-timing analysis (v1.1.0) | — |
 | `event` | optional: TATHU event type (spontaneous generation, continuity, split, merge) | — |
 
 GLM statistics may be empty when no flash was observed in the polygon; with `glm_nan_means_zero: true` they are set to 0. In the original files a polygon matched to several reports appears once per report; with `deduplicate_observations: true` each observation is kept once. Statistics with ABI fill values (65535) are set to missing with `abi_invalid_to_nan: true`. Other columns (for example `geometry`) are ignored.
 
-The files used in the paper are available from the corresponding author on reasonable request, without the attributes of the PREVots reports (so without `id_relato`).
+The files used in the paper are available from the corresponding author on reasonable request, without the attributes of the PREVots reports (so without `id_relato` and `horario_relato`).

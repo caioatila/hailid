@@ -6,4 +6,4 @@ earlier Optuna studies, early stopping and threshold selection on the 2023 valid
 year only, refit on 2021-2023, and a single evaluation on the 2024 test year.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

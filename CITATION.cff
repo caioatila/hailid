@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it and the associated paper."
 title: "hailid: leakage-safe pipeline for the satellite-based identification of hail-producing storms over Brazil"
-version: 1.0.0
-date-released: 2026-12-16
+version: 1.1.0
+date-released: 2026-12-17
 license: MIT
 authors:
   - family-names: Sena

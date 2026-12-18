@@ -53,11 +53,16 @@ hailid baselines --config configs/revision.yaml                          # rules
 hailid evaluate  --config configs/revision.yaml                          # confidence intervals, families, latitude bands, subsets
 hailid compare   --config configs/revision.yaml                          # paired differences
 hailid explain   --config configs/revision.yaml                          # TreeSHAP and ALE on the saved models
+
+# 3. Report-timing analysis (v1.1.0): training positives restricted to <= 10 min from their report
+hailid run       --config configs/report_timing.yaml --hide-test         # prints 2023 CSI instead of 2024 scores
+hailid evaluate  --config configs/report_timing.yaml
+hailid compare   --config configs/report_timing.yaml
 ```
 
 `hailid` is installed as a command; `python -m hailid.cli` is equivalent. Inputs are only read; everything is written under `results/` (ignored by git).
 
-Each saved run records a *training hash* (features, protocol, XGBoost settings, the run's hyperparameters, GLM settings and the SHA-256 of its input files), the configuration hash, the git commit and the package versions. `evaluate` and `compare` refuse a run whose training hash no longer matches. File paths are excluded from the configuration hash, so the same experiment has the same hash on any machine; the configuration in this repository has hash `b048be974a18`, the one recorded with the results of the paper.
+Each saved run records a *training hash* (features, protocol, XGBoost settings, the run's hyperparameters, GLM settings and the SHA-256 of its input files), the configuration hash, the git commit and the package versions. `evaluate` and `compare` refuse a run whose training hash no longer matches. File paths are excluded from the configuration hash, so the same experiment has the same hash on any machine; `configs/revision.yaml` has hash `b048be974a18`, the one recorded with the attribution results (`explain`) of the paper; the model runs of the paper were recorded under `5e7ae17fd61d`, before the `explain` section was added to the configuration, with the same training hashes. `configs/report_timing.yaml` has hash `3de560e7a2d2`.
 
 ## Runs (`experiments.grid`)
 
@@ -67,6 +72,7 @@ Each saved run records a *training hash* (features, protocol, XGBoost settings, 
 | `resc__H_resc__hard_only`, `__no_lat`, `__hard_only__no_lat` | negative-sample design (filter applied to training partitions only) and the latitude feature |
 | `resc__H_resc__glm_density`, `__sum_to_density` | area-normalised lightning (flashes km⁻² min⁻¹) |
 | `baseline__*` | single-feature threshold rules, a two-feature rule and logistic regression |
+| `resc__H_resc__pos10`, `__pos10__spw`, `__pos10__negsub` (`configs/report_timing.yaml`, v1.1.0) | hail-producing training observations restricted to ≤ 10 min from their nearest report, without and with a correction of the class balance (`scale_pos_weight` rescaled, or negative storm families removed at random to the original ratio); validation and test rows unchanged |
 
 Every run is selected on the same 2023 data and evaluated on the same 2024 rows. The labels `EXP-xx` in the configuration refer to the experiments of the revision.
 
@@ -79,6 +85,7 @@ Every run is selected on the same 2023 data and evaluated on the same 2024 rows.
 - `describe/`: descriptive tables.
 - `explain/`: SHAP expected value, mean |SHAP| and gain across seeds, SHAP interaction values for all feature pairs, first- and second-order ALE with the location of the largest decreases, and the split thresholds used by the trees, all in log-odds.
 - `config_resolved.json`: the exact configuration used.
+- Report-timing analysis (v1.1.0): a `report_offset_min` column in the predictions (minutes to the nearest matched report, computed from `horario_relato`); scopes `positives_within_10min` in `evaluation_long.csv` and `comparisons_paired.csv`; POD of test positives by offset bin (`positives offset 0-10 min`, …, storm-family bootstrap). In that scope, use paired differences only: the test set is not the same as in the main evaluation.
 
 ## Known limitations
 
@@ -90,6 +97,11 @@ Every run is selected on the same 2023 data and evaluated on the same 2024 rows.
 - The subsets by brightness temperature and area are post hoc and labelled exploratory.
 - The GLM outage rule (scans with ≥ 20 polygons and no flash anywhere) is a heuristic; candidate scans are listed by `describe`.
 - Attributions use tree-path-dependent TreeSHAP; interventional SHAP is not computed. ALE uses quantile bins (40 for 1-D, 10 × 10 for 2-D).
+
+## Changes
+
+- **1.1.0** (2026-12-17): run options `max_report_offset_min`, `rescale_pos_weight`, `negative_subsample`; evaluation scopes by time between storm and report; `run --hide-test`; code version and source hash in the provenance record; `configs/report_timing.yaml`. Runs without the new options are unchanged (identical models to 1.0.0).
+- **1.0.0** (2026-12-16): first public release.
 
 ## Citation and licence
 

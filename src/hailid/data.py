@@ -17,6 +17,10 @@ Conventions
   report (identical features, different ``id_relato``). With
   ``deduplicate_observations: true`` each (name, timestamp) observation is kept
   once and its reports are listed in ``id_relatos`` ('6825|6826').
+- ``report_offset_min`` (report-timing analysis): for a hail-producing observation, the minutes
+  between its scan time and the nearest report it matched (from ``horario_relato``
+  in the source files; the matching already required this to be within the
+  report's own time uncertainty, at most 30 min). NaN for observations without a report.
 """
 
 from __future__ import annotations
@@ -54,6 +58,32 @@ def read_csv_name_as_text(path: str, usecols=None, **kwargs) -> pd.DataFrame:
 
 MODEL_COLUMNS = ("count", "irw_min", "irw_mean", "irw_std", "cphase_min", "cphase_mean", "cphase_max", "cphase_std",
                  "llwv_min", "llwv_mean", "llwv_max", "llwv_std", "nae", "glm_mean", "glm_max", "glm_sum", "lat_ct", "label")
+
+
+MAX_MATCH_OFFSET_MIN = 30.0   # largest report time uncertainty accepted by the original matching
+
+
+def add_report_offsets(df: pd.DataFrame) -> pd.DataFrame:
+    """Add ``report_offset_min``: minutes to the nearest matched report, per observation.
+
+    Computed on the per-report rows of the source files (before deduplication), as
+    ``|timestamp - horario_relato|``, then reduced to the minimum over all reports
+    matched by the same (name, timestamp) observation, so every copy of an
+    observation carries the same value. Rows with ``label`` 0 get NaN. If the
+    source file has no ``horario_relato`` column, the column is all NaN.
+    """
+    out = df.copy()
+    if "horario_relato" not in out.columns:
+        out["report_offset_min"] = np.nan
+        return out
+    rt = pd.to_datetime(out["horario_relato"], utc=True, format="ISO8601")
+    off = (out["timestamp"] - rt).abs().dt.total_seconds() / 60.0
+    off = off.where(pd.to_numeric(out["label"]) == 1)
+    out["report_offset_min"] = off.groupby([out["name"], out["timestamp"]]).transform("min")
+    if (out["report_offset_min"] > MAX_MATCH_OFFSET_MIN).any():
+        raise ValueError(f"report offsets above {MAX_MATCH_OFFSET_MIN:g} min: the matching should not allow them")
+    # the report time of the first copy would be kept by deduplication and would look like the nearest one: drop it
+    return out.drop(columns="horario_relato")
 
 
 def deduplicate(df: pd.DataFrame) -> pd.DataFrame:
@@ -157,6 +187,7 @@ def load_split(path: str, glm_nan_means_zero: bool = True, glm_outage_min_polygo
     if (df["name"] == "").any():
         raise ValueError(f"{path}: empty storm-family identifiers")
     df["timestamp"] = _parse_time(df["timestamp"])
+    df = add_report_offsets(df)
     n_dup = 0
     if deduplicate_observations:
         df = deduplicate(df)

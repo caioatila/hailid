@@ -119,15 +119,83 @@ def load_dataset(cfg: dict[str, Any], which: str) -> pd.DataFrame:
 
 
 def prepare_run(df: pd.DataFrame, cfg: dict[str, Any], run: dict[str, Any]) -> tuple[list[str], pd.Series | None]:
-    """Features of a run and its training-partition mask (negative-source restriction)."""
+    """Features of a run and its training-partition mask.
+
+    The mask restricts the *training* partitions only (see :func:`protocol.partitions`):
+    ``negatives`` keeps negatives of the listed sources; ``max_report_offset_min``
+    (report-timing analysis) keeps hail-producing observations whose nearest report lies within
+    that many minutes. Validation and test rows are never filtered.
+    """
     feats = [f for f in cfg["features"] if f not in run.get("drop_features", [])] + list(run.get("add_features", []))
     keep_neg = run.get("negatives")
     mask = None if not keep_neg else (df["label"] == 1) | df["neg_source"].isin(keep_neg)
+    mx = run.get("max_report_offset_min")
+    if mx is not None:
+        pos = df["label"] == 1
+        if df.loc[pos, "report_offset_min"].isna().any():
+            raise ValueError("max_report_offset_min needs horario_relato for every hail-producing row of the source files")
+        ok = ~pos | (df["report_offset_min"] <= float(mx))
+        mask = ok if mask is None else (mask & ok)
     return feats, mask
 
 
+def training_adjustments(df: pd.DataFrame, cfg: dict[str, Any], run: dict[str, Any], params: dict[str, Any],
+                         mask: pd.Series | None, seed: int) -> tuple[dict[str, Any], pd.Series | None, dict[str, Any]]:
+    """Report-timing analysis: keep the class balance of the training data when positives are removed.
+
+    Counts are taken over ``final_train_years`` (2021-2023), with and without the
+    mask. Two run options (use at most one):
+
+    - ``rescale_pos_weight: true``: multiply ``scale_pos_weight`` by
+      (positives without mask) / (positives with mask), so the weighted
+      positive:negative balance equals that of the reference run;
+    - ``negative_subsample: match_ratio``: drop whole negative storm families at
+      random (seeded by ``seed``) from the training years until the
+      negative:positive ratio of the reference run is restored.
+
+    Returns the parameters, the (possibly further restricted) mask and a dict of
+    diagnostics recorded in the run summary.
+    """
+    rescale = bool(run.get("rescale_pos_weight", False))
+    sub = run.get("negative_subsample")
+    if rescale and sub:
+        raise ValueError(f"run {run['id']}: use rescale_pos_weight or negative_subsample, not both")
+    if sub not in (None, "match_ratio"):
+        raise ValueError(f"run {run['id']}: unknown negative_subsample {sub!r}")
+    if sub and run.get("negatives"):
+        raise ValueError(f"run {run['id']}: negative_subsample cannot be combined with a negatives: restriction")
+    years = cfg["protocol"]["final_train_years"]
+    tr = df["year"].isin(years)
+    m = pd.Series(True, index=df.index) if mask is None else mask.reindex(df.index, fill_value=False)
+    pos_all = int((tr & (df["label"] == 1)).sum())
+    neg_all = int((tr & (df["label"] == 0)).sum())
+    pos_kept = int((tr & m & (df["label"] == 1)).sum())
+    if pos_kept == 0:
+        raise ValueError(f"run {run['id']}: no hail-producing training observations left")
+    info: dict[str, Any] = {"train_pos_all": pos_all, "train_pos_kept": pos_kept}
+    params = dict(params)
+    if rescale:
+        params["scale_pos_weight"] = float(params["scale_pos_weight"]) * pos_all / pos_kept
+    if sub == "match_ratio":
+        neg = tr & m & (df["label"] == 0)
+        target = int(round(neg_all * pos_kept / pos_all))
+        sizes = df.loc[neg, "name"].value_counts().sort_index()
+        rng = np.random.default_rng([int(seed), 20261216])
+        order = sizes.index.to_numpy()[rng.permutation(len(sizes))]
+        cum = sizes.loc[order].cumsum().to_numpy()
+        k = int(np.searchsorted(cum, target, side="left")) + 1     # smallest number of families reaching the target
+        keep_fams = set(order[:min(k, len(order))])
+        drop = neg & ~df["name"].isin(keep_fams)
+        m = m & ~drop
+        mask = m
+        info["train_neg_target"] = target
+    info["train_neg_kept"] = int((tr & m & (df["label"] == 0)).sum())
+    info["scale_pos_weight_used"] = float(params["scale_pos_weight"])
+    return params, mask, info
+
+
 # ----------------------------------------------------------------------------- model grid
-def run_grid(cfg: dict[str, Any], only: list[str] | None = None, seeds: list[int] | None = None) -> pd.DataFrame:
+def run_grid(cfg: dict[str, Any], only: list[str] | None = None, seeds: list[int] | None = None, hide_test: bool = False) -> pd.DataFrame:
     """Train every configured run for every seed; save predictions, curves, importances and per-seed scores."""
     grid = make_threshold_grid(cfg["protocol"]["threshold_grid"])
     partial = bool(only) or seeds is not None
@@ -143,9 +211,10 @@ def run_grid(cfg: dict[str, Any], only: list[str] | None = None, seeds: list[int
     rows = []
     for run in runs:
         df = cache[run["dataset"]]
-        feats, mask = prepare_run(df, cfg, run)
-        params = cfg["hyperparameters"][run["hparams"]]
+        feats, mask0 = prepare_run(df, cfg, run)
+        params0 = cfg["hyperparameters"][run["hparams"]]
         for seed in seeds:
+            params, mask, adj = training_adjustments(df, cfg, run, params0, mask0, seed)
             res = run_protocol(df, feats, params, cfg["xgb_common"], cfg["protocol"], seed, train_mask=mask)
             rdir = _run_dir(cfg, run["id"], seed)
             rdir.mkdir(parents=True, exist_ok=True)
@@ -174,12 +243,14 @@ def run_grid(cfg: dict[str, Any], only: list[str] | None = None, seeds: list[int
                    "recall_target_val_pod": categorical_scores(yv, pv, thr_rec)["pod"],
                    **{f"recall_target_test_{k}": at_rec[k] for k in ("pod", "precision", "csi", "far")},
                    "test_csi_at_0p5": categorical_scores(yt, pt, 0.5)["csi"],
-                   "test_norefit_csi": categorical_scores(yt, res.test_predictions["score_norefit"], res.threshold)["csi"]}
+                   "test_norefit_csi": categorical_scores(yt, res.test_predictions["score_norefit"], res.threshold)["csi"],
+                   **adj}
             _write_json(rdir / "run.json", {"run": run, "seed": seed, "binary_score": False, "probabilistic": True,
                                             "training_hash": training_hash(cfg, run["id"]), "provenance": prov, "summary": row})
             rows.append(row)
-            print(f"[grid] {run['id']} seed={seed} thr={res.threshold:.2f} it={res.best_iteration} "
-                  f"test CSI={row['test_csi']:.3f} AUC={row['test_auc_roc']:.3f}", flush=True)
+            shown = (f"validation CSI={row['VALIDATION_OPTIMISTIC_csi']:.3f} (test hidden)" if hide_test
+                     else f"test CSI={row['test_csi']:.3f} AUC={row['test_auc_roc']:.3f}")
+            print(f"[grid] {run['id']} seed={seed} thr={res.threshold:.2f} it={res.best_iteration} {shown}", flush=True)
     table = pd.DataFrame(rows)
     if not table.empty:
         table.to_csv(Path(cfg["output_dir"]) / f"grid_per_seed{'_partial' if partial else ''}.csv", index=False)
@@ -205,7 +276,8 @@ def run_baselines(cfg: dict[str, Any]) -> list[str]:
     results.append(bl.logistic(df, cfg["features"], cfg["protocol"], spec["logistic_c_grid"], seed=0))
     save_resolved_config(cfg)
     prov = record(cfg, CODE_DIR)
-    keep = [c for c in ("name", "timestamp", "year", "label", "lat_ct", "id_relato", "id_relatos", "neg_source", "area_km2", "irw_min", "cphase_min") if c in test.columns]
+    keep = [c for c in ("name", "timestamp", "year", "label", "lat_ct", "id_relato", "id_relatos", "neg_source", "area_km2", "irw_min", "cphase_min",
+                         "report_offset_min") if c in test.columns]
     base_rate = float(parts["final"]["label"].mean())
     ids = []
     for r in results:
@@ -294,6 +366,13 @@ def evaluate_run(cfg: dict[str, Any], run_id: str, seed: int) -> dict[str, Any]:
             skipped.append(f"band {b}")
     scopes = {"test_negatives_hard_only": pred[(pred["label"] == 1) | (pred["neg_source"] == "hard")]}
     scopes.update({f"EXPLORATORY_{k}": apply_subset(pred, rule) for k, rule in ev.get("subsets", {}).items()})
+    if "report_offset_min" in pred.columns and pred.loc[pred["label"] == 1, "report_offset_min"].notna().all():
+        for mx in map(float, ev.get("positive_offset_scopes", [])):
+            # report-timing analysis: positives defined with a narrower time window; positives farther from their report are left out
+            scopes[f"positives_within_{mx:g}min"] = pred[(pred["label"] == 0) | (pred["report_offset_min"] <= float(mx))]
+        edges = [float(e) for e in ev.get("report_offset_bins", [])]
+        if edges:
+            out["pod_by_report_offset"] = pod_by_offset(pred, thr, edges, bs["n_boot"], bs["ci"], bs["seed"])
     out["subsets"] = {}
     for name, p in scopes.items():
         if p["label"].nunique() == 2:
@@ -304,6 +383,40 @@ def evaluate_run(cfg: dict[str, Any], run_id: str, seed: int) -> dict[str, Any]:
     if skipped:
         print(f"[evaluate] {run_id}: skipped (one class only): {skipped}", flush=True)
     _write_json(rdir / "evaluation.json", out)
+    return out
+
+
+def pod_by_offset(pred: pd.DataFrame, thr: float, edges: list[float], n_boot: int, ci: float, seed: int) -> dict[str, Any]:
+    """Report-timing analysis: observation-level POD of test positives by minutes to their nearest report.
+
+    Bins are ``[e0, e1], (e1, e2], ...``; labels read '0-10', '10-20', ... . The
+    interval resamples whole storm families within each bin (a family can
+    contribute observations to several bins). Raises if a positive falls outside
+    the bins.
+    """
+    pos = pred[pred["label"] == 1]
+    off = pos["report_offset_min"].to_numpy(dtype=float)
+    if (off < edges[0]).any() or (off > edges[-1]).any():
+        raise ValueError(f"report offsets outside the bins {edges}")
+    det = (pos["score"].to_numpy() >= thr).astype(float)
+    idx = np.digitize(off, edges[1:-1], right=True)            # 0 for [e0, e1], 1 for (e1, e2], ...
+    names = pos["name"].to_numpy()
+    out: dict[str, Any] = {}
+    for i in range(len(edges) - 1):
+        sel = idx == i
+        label = f"{edges[i]:g}-{edges[i + 1]:g}"
+        d, n = det[sel], names[sel]
+        fams, inv = np.unique(n, return_inverse=True)
+        hits = np.bincount(inv, weights=d, minlength=fams.size)
+        cnt = np.bincount(inv, minlength=fams.size).astype(float)
+        rng = np.random.default_rng(seed)
+        reps = []
+        for _ in range(n_boot if fams.size else 0):
+            k = rng.integers(0, fams.size, fams.size)
+            reps.append(hits[k].sum() / cnt[k].sum())
+        lo, hi = (np.quantile(reps, [(1 - ci) / 2, 1 - (1 - ci) / 2]) if reps else (np.nan, np.nan))
+        out[label] = {"n_obs": int(sel.sum()), "n_families": int(fams.size), "point": float(d.mean()) if d.size else np.nan,
+                      "low": float(lo), "high": float(hi), "valid_replicates": len(reps)}
     return out
 
 
@@ -322,6 +435,10 @@ def flatten_evaluation(ev: dict[str, Any]) -> pd.DataFrame:
         rp = blk["report_level_pod"]
         rows.append({**base, "level": "report_level", "metric": "pod",
                      **{k: rp[k] for k in ("point", "low", "high", "valid_replicates")}, "n_reports": rp["n_reports"]})
+    for k, v in ev.get("pod_by_report_offset", {}).items():
+        rows.append({"run": ev["run"], "seed": ev["seed"], "scope": f"positives offset {k} min", "n_obs": v["n_obs"], "n_obs_pos": v["n_obs"],
+                     "n_families_pos": v["n_families"], "level": "observation_level_positives_only", "metric": "pod",
+                     **{kk: v[kk] for kk in ("point", "low", "high", "valid_replicates")}})
     if "calibrated_norefit_brier" in ev:
         allb = ev["all"]
         for metric in ("brier", "bss"):
@@ -347,14 +464,25 @@ def compare(cfg: dict[str, Any], seed: int = 0) -> pd.DataFrame:
         _check_hash(cfg, ma, da)
         _check_hash(cfg, mb, db)
         pa, pb = _read_pred(da / "test_predictions.csv.gz"), _read_pred(db / "test_predictions.csv.gz")
-        m = pa.merge(pb[["name", "timestamp", "label", "score"]], on=["name", "timestamp"], suffixes=("_a", "_b"), validate="one_to_one")
+        cols_b = ["name", "timestamp", "label", "score"] + (["report_offset_min"] if "report_offset_min" in pb.columns else [])
+        m = pa.merge(pb[cols_b], on=["name", "timestamp"], suffixes=("_a", "_b"), validate="one_to_one")
+        if "report_offset_min_b" in m.columns:
+            if not m["report_offset_min_a"].equals(m["report_offset_min_b"]):
+                raise ValueError(f"{pair}: runs disagree on report_offset_min")
+            m = m.rename(columns={"report_offset_min_a": "report_offset_min"}).drop(columns="report_offset_min_b")
         if len(m) != len(pa) or len(m) != len(pb) or not (m["label_a"] == m["label_b"]).all():
             raise ValueError(f"{pair}: runs were not evaluated on identical rows and labels")
         m = m.rename(columns={"label_a": "label"})
         cont = not (ma.get("binary_score") or mb.get("binary_score"))
         res = bootstrap_difference(m["label"], m["score_a"], ma["summary"]["threshold"], m["score_b"], mb["summary"]["threshold"],
                                    m["name"], bs["n_boot"], bs["ci"], bs["seed"], continuous=cont)
-        rows.extend({"a": pair["a"], "b": pair["b"], "metric": k, **v} for k, v in res.items())
+        rows.extend({"a": pair["a"], "b": pair["b"], "scope": "all", "metric": k, **v} for k, v in res.items())
+        if "report_offset_min" in m.columns and m.loc[m["label"] == 1, "report_offset_min"].notna().all():
+            for mx in map(float, cfg["evaluation"].get("positive_offset_scopes", [])):
+                s = m[(m["label"] == 0) | (m["report_offset_min"] <= float(mx))]
+                r2 = bootstrap_difference(s["label"], s["score_a"], ma["summary"]["threshold"], s["score_b"], mb["summary"]["threshold"],
+                                          s["name"], bs["n_boot"], bs["ci"], bs["seed"], continuous=cont)
+                rows.extend({"a": pair["a"], "b": pair["b"], "scope": f"positives_within_{mx:g}min", "metric": k, **v} for k, v in r2.items())
     table = pd.DataFrame(rows)
     table.to_csv(Path(cfg["output_dir"]) / "comparisons_paired.csv", index=False)
     return table

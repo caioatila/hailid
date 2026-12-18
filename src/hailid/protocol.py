@@ -176,7 +176,7 @@ def run_protocol(df: pd.DataFrame, features: list[str], params: dict[str, Any], 
     p_test_norefit = m1.predict_proba(test[features], iteration_range=rng1)[:, 1]
 
     keep = [c for c in ("name", "timestamp", "year", "label", "lat_ct", "id_relato", "id_relatos", "neg_source",
-                        "area_km2", "irw_min", "cphase_min") if c in df.columns]
+                        "area_km2", "irw_min", "cphase_min", "report_offset_min") if c in df.columns]
     test_pred = test[keep].assign(score=p_test, score_norefit=p_test_norefit,
                                   prob_norefit_calibrated=iso.predict(p_test_norefit))
     return ProtocolResult(

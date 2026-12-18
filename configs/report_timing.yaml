@@ -1,0 +1,120 @@
+# Report-timing analysis (hailid >= 1.1.0): sensitivity of the final model to the time between storm and report.
+# Exactly as run, except for the data paths and the output folder. Only the grid, comparisons, explain jobs, the two evaluation keys
+# marked below and output_dir differ from configs/revision.yaml.
+# Relative paths are resolved against this file's directory. Times are UTC.
+# The data files are not distributed with the code: see data/README.md.
+
+data:
+  train_csv:                     # 2021-2023 observations
+    with_nan: ../data/model_training_set_com_nan.csv
+    rescued:  ../data/model_training_set_preenchido.csv
+  test_csv:                      # 2024 observations
+    with_nan: ../data/model_val_set_com_nan.csv
+    rescued:  ../data/model_val_set_preenchido.csv
+  negative_sources_csv: ../data/negative_sources.csv   # from scripts/export_negative_sources.py
+  glm_nan_means_zero: true       # GLM NaN = no flash observed: study area lies entirely in the GLM domain
+  glm_outage_min_polygons: 20    # flag scans with >= 20 polygons and no GLM data anywhere (candidate outages; listed by describe)
+  glm_outage_keep_nan: false
+  deduplicate_observations: true # a polygon matched to k reports appears k times in the source files; keep it once
+  abi_invalid_to_nan: true       # fill values (65535) inside polygons -> that channel's statistics become NaN
+
+features: [count, irw_min, irw_mean, irw_std,
+           cphase_min, cphase_mean, cphase_max, cphase_std,
+           llwv_min, llwv_mean, llwv_max, llwv_std,
+           nae, glm_mean, glm_max, glm_sum, lat_ct]
+
+protocol:
+  fit_years: [2021, 2022]
+  val_years: [2023]
+  final_train_years: [2021, 2022, 2023]
+  test_years: [2024]
+  early_stopping_rounds: 50
+  threshold_grid: {start: 0.0, stop: 1.0, step: 0.01}
+
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+xgb_common:
+  tree_method: hist
+  device: cpu                    # CPU hist is deterministic for a given seed
+  n_jobs: 8
+  eval_metric: auc
+  missing: .nan
+
+hyperparameters:                 # from the Optuna studies (fit 2021-2022, validate 2023)
+  H_nan:                         # study on the dataset with missing values
+    scale_pos_weight: 5.812219096797495
+    n_estimators: 776            # maximum rounds; early stopping on 2023 fixes the final number
+    learning_rate: 0.04929485504361201
+    max_depth: 5
+    subsample: 0.7883640538795057
+    colsample_bytree: 0.508213669629968
+    min_child_weight: 5
+    gamma: 4.652085239538748
+  H_resc:                        # study on the rescued dataset
+    scale_pos_weight: 7.82595969049214
+    n_estimators: 805
+    learning_rate: 0.08979350572266057
+    max_depth: 3
+    subsample: 0.6727120063336713
+    colsample_bytree: 0.6670869271666734
+    min_child_weight: 7
+    gamma: 3.6290265785283413
+
+bootstrap:
+  n_boot: 1000                   # all metrics; clusters = storm families (UTC days as sensitivity)
+  ci: 0.95
+  seed: 20261205
+
+evaluation:
+  seeds_to_evaluate: [0]         # bootstrap CIs on the reference seed; seed spread from the grid table
+  recall_target_on_validation: 0.70   # threshold reaching this POD on 2023 (comparison at similar operating points)
+  reliability_bins: 10
+  lat_band_edges: [-60, -25, -20, -10, 15]
+  positive_offset_scopes: [10]   # also score test positives within 10 min of their report (others left out)
+  report_offset_bins: [0, 10, 20, 30]   # POD of test positives by minutes to their nearest report
+  save_gain_importance: true
+  subsets:                       # EXP-11a: EXPLORATORY post-hoc sensitivity to tracking criteria
+    irw_min_le_228K:   {irw_min_max: 228.0}
+    irw_min_le_223K:   {irw_min_max: 223.0}
+    area_ge_1000km2:   {area_km2_min: 1000.0}
+
+experiments:
+  grid:
+    # Reference: identical to the final model of configs/revision.yaml.
+    - {id: resc__H_resc, dataset: rescued, hparams: H_resc}
+    # Hail-producing TRAINING observations restricted to <= 10 min from their nearest report;
+    # validation (2023) and test (2024) rows are the same as in the reference run.
+    - {id: resc__H_resc__pos10,        dataset: rescued, hparams: H_resc, max_report_offset_min: 10}
+    #   same, scale_pos_weight multiplied by (training positives before) / (after)
+    - {id: resc__H_resc__pos10__spw,   dataset: rescued, hparams: H_resc, max_report_offset_min: 10, rescale_pos_weight: true}
+    #   same, negative storm families dropped at random (per seed) to restore the reference negative:positive ratio
+    - {id: resc__H_resc__pos10__negsub, dataset: rescued, hparams: H_resc, max_report_offset_min: 10, negative_subsample: match_ratio}
+  comparisons:                   # paired family-bootstrap differences A - B on identical 2024 rows (seed 0)
+    - {a: resc__H_resc__pos10,         b: resc__H_resc}
+    - {a: resc__H_resc__pos10__spw,    b: resc__H_resc}
+    - {a: resc__H_resc__pos10__negsub, b: resc__H_resc}
+  baselines:                     # EXP-10
+    dataset: rescued
+    single_rules:
+      - {feature: glm_sum, sign: 1}       # more flashes  -> hail
+      - {feature: cphase_min, sign: -1}   # colder 8.4 um -> hail
+      - {feature: irw_min, sign: -1}      # colder 10.3 um -> hail
+      - {feature: area_km2, sign: 1}      # larger storm  -> hail
+    and_rules:
+      - {f1: glm_sum, s1: 1, f2: cphase_min, s2: -1}
+    logistic_c_grid: [0.001, 0.01, 0.1, 1.0, 10.0]
+  explain:                       # not used in this analysis
+    jobs: []
+    ale_bins_1d: 40
+    ale_bins_2d: 10
+    transition_windows:          # search ranges (K) for the largest decrease of the ALE curve (submitted text: ~214 K and ~227 K)
+      cphase_min: {near_214K: [205.0, 220.0], near_227K: [221.0, 233.0]}
+      irw_min:    {near_214K: [205.0, 220.0], near_227K: [221.0, 233.0]}
+    interaction_sample: 5000     # 2024 rows used for SHAP interaction values
+    sample_seed: 0
+  describe:                      # EXP-07/08 descriptive tables
+    dataset: rescued
+    cphase_min_split_K: 227.0
+    tracking_threshold_K: 233.15
+
+output_dir: ../results/report_timing

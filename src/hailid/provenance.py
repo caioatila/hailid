@@ -47,11 +47,22 @@ def input_checksums(cfg: dict[str, Any]) -> dict[str, str]:
     return {Path(f).name: sha256_file(f) for f in files}
 
 
+def source_sha256(code_dir: str | Path) -> str:
+    """SHA-256 over the package's .py files (names and contents), to tell code copies apart without git."""
+    h = hashlib.sha256()
+    for p in sorted(Path(code_dir).rglob("*.py")):
+        h.update(p.name.encode())
+        h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
 def record(cfg: dict[str, Any], code_dir: str | Path) -> dict[str, Any]:
     """Versions, commit, configuration hash, input checksums and UTC start time."""
     return {
         "started_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "git_commit": git_commit(code_dir),
+        "hailid_version": __import__("hailid").__version__,
+        "source_sha256": source_sha256(Path(__file__).parent),
         "config_hash": config_hash(cfg),
         "input_sha256": input_checksums(cfg),
         "python": platform.python_version(),

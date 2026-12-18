@@ -273,6 +273,9 @@ def explain(cfg: dict[str, Any], only: list[str] | None = None, seeds: list[int]
             cache[run["dataset"]] = load_dataset(cfg, run["dataset"])
         df = cache[run["dataset"]]
         feats, mask = prepare_run(df, cfg, run)
+        if run.get("rescale_pos_weight") or run.get("negative_subsample"):
+            raise NotImplementedError(f"explain: run {run['id']} uses rescale_pos_weight/negative_subsample, "
+                                      "whose training set and weights explain() does not rebuild")
         parts, _ = partitions(df, cfg["protocol"], train_mask=mask)
         Xtr, Xte = parts["final"][feats].reset_index(drop=True), parts["test"][feats].reset_index(drop=True)
         id_te = parts["test"][["name", "timestamp", "label"]].reset_index(drop=True)

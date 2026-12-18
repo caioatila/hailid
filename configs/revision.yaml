@@ -10,7 +10,7 @@ data:
     with_nan: ../data/model_val_set_com_nan.csv
     rescued:  ../data/model_val_set_preenchido.csv
   negative_sources_csv: ../data/negative_sources.csv   # from scripts/export_negative_sources.py
-  glm_nan_means_zero: true       # GLM NaN = no flash observed: study area lies entirely in the GLM domain 
+  glm_nan_means_zero: true       # GLM NaN = no flash observed: study area lies entirely in the GLM domain
   glm_outage_min_polygons: 20    # flag scans with >= 20 polygons and no GLM data anywhere (candidate outages; listed by describe)
   glm_outage_keep_nan: false
   deduplicate_observations: true # a polygon matched to k reports appears k times in the source files; keep it once
